@@ -8,7 +8,7 @@ Fast JSON Viewer is a performance-first browser JSON inspector. Preserve the cen
 
 The target use case is opening real-world JSON files larger than 10 MB in a web UI without freezing the browser. This project should therefore optimize primarily for CPU time and UI responsiveness. Memory usage is a secondary concern at this stage.
 
-This repo is still an early POC. Favor changes that clarify or validate the performance model over broad architecture work.
+Keep the viewer suitable for static deployment. Favor changes that clarify or validate the performance model over broad architecture work.
 
 ## Key Focus
 
@@ -28,7 +28,7 @@ The main target is valid JSON that is large enough for normal browser-based view
 
 ## Out of Scope
 
-Keep these out of early work unless the user explicitly asks to reprioritize:
+Keep these out of scope unless the user explicitly asks to reprioritize:
 
 - General-purpose text editing.
 - Full-document syntax highlighting.
@@ -67,3 +67,5 @@ Keep these out of early work unless the user explicitly asks to reprioritize:
 Always use TypeScript (`.ts` or `.mts`) for application code, benchmarks, scripts, and tests. Migrate any JavaScript module you change and update its callers or build steps. Edit the browser entry point in `src/index.mts`. Keep generated JavaScript separate from source files and never commit it.
 
 Keep Node.js scripts in `tools/`. Use Node.js 24.2 or later within 24.x. From the repository root, run `npm ci --ignore-scripts` and `npm run typecheck` to check the Node tools and browser code. Run `npm run build` to generate the static site in `_site/`. Keep asset URLs relative so the viewer works at both the project root and nested preview paths.
+
+Run `npm test` after building to exercise the emitted site in Chrome. Set `CHROME_PATH` for a custom Chromium executable. Keep browser tests independent of live sample downloads. Update the documented limits in `FEATURES.md` when changing paging, search or rendering bounds.

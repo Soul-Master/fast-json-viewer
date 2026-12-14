@@ -1,89 +1,50 @@
-# Feature List
+# Fast JSON Viewer features
 
-Fast JSON Viewer helps users open and inspect large JSON files in the browser without freezing the page or rendering more data than needed.
+## Opening files
 
-## Status Legend
+- Open a local file, drop it onto the page, or paste JSON. All valid JSON root types are supported, including strings, numbers and null.
+- Try the bundled API response or download the world cities and MDN browser compatibility datasets.
+- See the file name, size and timing breakdown. Browsers that expose JavaScript heap usage also show a heap estimate for the page.
+- Keep inspecting the current document if a replacement fails to load. Starting another load supersedes any pending download.
 
-✅ Supported / fully implemented feature<br>
-🚧 Ongoing / incomplete feature<br>
-❌ Not supported<br>
+## Tree and search
 
-## Current Features
+- Expand a branch, show another level of children, collapse descendants or reset the tree to the root level.
+- Follow indentation guides and sticky ancestor rows. Select individual rows or ranges and copy their parsed values as JSON.
+- Find keys, array indices and primitive values with a case-insensitive substring search. Each matching key or value counts once. The viewer opens the ancestor branches and pages containing the result.
+- Move in either direction through matches. Stop a running search with **Stop** or **Esc**. Changing the query or opening another document cancels the previous search.
+- Switch between light and dark themes. The initial theme follows the operating system.
 
-### File Input
+## Keyboard shortcuts
 
-✅ Open local `.json` files with the file picker.<br>
-✅ Drag and drop a JSON file into the viewer.<br>
+| Action | Shortcut |
+| --- | --- |
+| Open a file | Ctrl/⌘ O |
+| Paste on the start screen | Ctrl/⌘ V |
+| Move between rows with the document focused | ↑ / ↓ |
+| Expand or move to the first child | → |
+| Collapse or move to the parent | ← |
+| Focus search | Ctrl/⌘ F |
+| Find next | Enter in search, F3 or Ctrl/⌘ G |
+| Find previous | Add Shift to a find shortcut |
+| Stop search or dismiss a dialog | Esc |
+| Show shortcuts | ? |
 
-### Loading and Feedback
+## Limits
 
-✅ Load and parse large valid JSON files quickly using browser-native parsing.<br>
-✅ Show clear errors when a file cannot be parsed as JSON.<br>
-✅ Show useful file details such as file name and file size.<br>
+| Operation | Behavior |
+| --- | --- |
+| Loading | The full UTF-8 document must fit in browser memory. Parsing is synchronous. |
+| Rendering | Up to 100 children per page, 5,000 data rows per render and 48 levels below the root. Collapse branches or search to navigate a large tree. |
+| Sticky ancestors | The first six levels, including the root, can stay pinned. |
+| Previews | Up to five children in collapsed containers. Long strings are abbreviated around the start or active match. Copy a node to get the full value. |
+| Search | Up to 1,000 matches within the supported depth. A plus sign indicates a limit was reached. Narrow the query for more specific results. |
+| Copy | Uses the parsed value and two-space indentation. The browser may restrict clipboard access. |
 
-### Large-File Tree Viewing
+The viewer expects strict JSON. Editing, schema validation, JSON with comments and streaming input are outside its current scope.
 
-✅ View JSON as an expandable object and array tree.<br>
-✅ Start with a compact view instead of showing the entire file at once.<br>
-✅ Expand and collapse sections on demand.<br>
-✅ Keep expanded level headers sticky in a stacked header area while scrolling nested data, then release them after their expanded section is passed and restore them when scrolling back up.<br>
-✅ Show compact previews for objects, arrays, strings, booleans, numbers, and null values.<br>
-✅ Shorten very long text and previews so the interface stays readable.<br>
-✅ Limit how many child rows appear at once to keep very large sections responsive.<br>
+## Future work
 
-### Tree Controls
-
-✅ Reset the tree back to the first-level view.<br>
-✅ Expand one additional level from the root.<br>
-✅ Select rows while inspecting data.<br>
-✅ Use dense, stable rows suited for developer and data-inspection workflows.<br>
-
-### Search
-
-✅ Search for the first matching key or value.<br>
-✅ Keep searches bounded so very large files do not freeze the page.<br>
-✅ Open the tree path to the first match when one is found.<br>
-✅ Explain when a search stops because no match was found or the search limit was reached.<br>
-
-### Performance Visibility
-
-✅ Show file size, visible row count, and time spent reading, parsing, and rendering.<br>
-✅ Make expensive or capped work visible through status text.<br>
-
-## Planned Features
-
-### Rendering and Responsiveness
-
-🚧 Faster first view after opening a file.<br>
-🚧 Smoother viewing when many rows are expanded.<br>
-🚧 More consistent responsiveness while opening large sections.<br>
-
-### Search Improvements
-
-🚧 Search progress for large searches.<br>
-🚧 Cancel button for long-running searches.<br>
-🚧 Navigation between multiple search results.<br>
-
-### Navigation and Interaction
-
-🚧 Free selection and copying of formatted JSON text that is rendered on screen, excluding UI-only metadata such as computed property or item counts.<br>
-🚧 Keyboard navigation for moving between rows and expanding or collapsing sections.<br>
-🚧 Copy actions for path, key, value, and subtree.<br>
-🚧 Bounded expand/collapse-all actions under a selected section.<br>
-🚧 Clearer selected-row context and path visibility.<br>
-
-### Inspection Quality
-
-🚧 Better previews for large and mixed-shape objects and arrays.<br>
-🚧 Clearer messages when limits or caps affect what is shown.<br>
-🚧 More detailed timing for important user actions.<br>
-
-## Future Expansion Ideas
-
-These may be considered later, but they are not currently supported:
-
-- Broken or partial JSON support.
-- JSON with comments.
-- Streaming or progressively loaded JSON files.
-- Data languages beyond strict JSON.
-- Other data formats after the strict JSON experience is strong.
+- Virtualize large expanded trees and reduce layout work during expansion.
+- Add dedicated copy actions for paths and keys.
+- Explore progressive parsing for files that exceed available memory.
