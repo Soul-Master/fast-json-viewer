@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import { strict as assert } from "node:assert";
 import { after, before, test, type TestContext } from "node:test";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type Route } from "playwright-core";
 
 let browser: Browser;
 before(async () => {
@@ -17,6 +17,7 @@ async function openViewer(t: TestContext) {
   const requests: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   t.after(async () => {
+    await page.unrouteAll({ behavior: "wait" });
     await page.close();
     assert.deepEqual(errors, []);
     assert.deepEqual(requests, []);
@@ -103,17 +104,17 @@ test("mobile toolbar fits, dark mode persists and a primitive root is searchable
   assert.ok(await page.locator("body").evaluate(el => el.scrollWidth <= el.clientWidth));
 });
 
-test("latest file wins over an in-flight sample request", async t => {
+test("latest file wins over an in-flight sample request", { timeout: 15000 }, async t => {
   const page = await openViewer(t);
   const sample = "https://cdn.jsdelivr.net/**";
-  await page.route(sample, async route => {
-    await page.waitForSelector("#viewport");
-    await route.fulfill({ json: { stale: true } });
-  });
-  const started = page.waitForRequest(sample);
+  const pending = Promise.withResolvers<Route>();
+  await page.route(sample, route => pending.resolve(route));
   await page.getByText("World cities").click();
-  await started;
+  const route = await pending.promise;
+  const cancelled = page.waitForEvent("requestfailed", request => request === route.request());
   await page.click("#example");
+  await cancelled;
+  await route.fulfill({ json: { stale: true } });
   await page.waitForSelector("#viewport");
   assert.equal(await page.innerText("#fileName"), "API response");
 });
