@@ -1,0 +1,13 @@
+{
+    "compilerOptions": {
+        "target": "ES2025",
+        "module": "NodeNext",
+        "lib": ["ES2025"],
+        "types": ["node"],
+        "strict": true,
+        "noEmit": true,
+        "allowImportingTsExtensions": true,
+        "erasableSyntaxOnly": true
+    },
+    "include": ["tools/**/*.mts"]
+}

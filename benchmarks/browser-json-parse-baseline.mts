@@ -1,5 +1,5 @@
 // Initial browser performance baseline for Fast JSON Viewer.
-// Run this in Chrome DevTools Console or as a DevTools Snippet.
+// After npm run build, run the emitted _site/benchmarks/browser-json-parse-baseline.mjs in Chrome DevTools Console.
 // Tested source file:
 // https://unpkg.com/@mdn/browser-compat-data@8.0.1/data.json
 
