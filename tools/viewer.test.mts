@@ -160,3 +160,139 @@ test("drag and drop works and search can be stopped before completion", async t 
   await page.press("#searchInput", "Enter");
   assert.equal(await page.innerText("mark"), "0");
 });
+
+test("shared search filters safely, preserves original paths and recovers from invalid expressions", async t => {
+  const page = await openViewer(t);
+  const items = Array.from({ length: 250 }, (_, id) => ({
+    id, contact: id % 2 ? null : { city: "Bangkok" }, label: id === 248 ? "needle" : id === 1 ? "hidden" : ""
+  }));
+  await page.setInputFiles("#fileInput", { name: "rows.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ items })) });
+  await page.fill("#searchInput", "needle");
+  await page.click("[data-filter=array]");
+  const input = page.locator("#searchInput");
+  const apply = async (source: string) => {
+    await input.fill(source);
+    await input.press("Enter");
+  };
+  await apply('contact.city.toLowerCase().includes("bang") && id > 10');
+  assert.match(await page.innerText("[data-filter=array]"), /119 matches/);
+  assert.ok(await page.locator("#syntax span").count() > 5);
+  for (const bad of ["id >", "while(true){}", "id = 1", "window.alert(1)", "id.badMethod()", "(".repeat(300), "'abc", "x".repeat(2049)]) {
+    await apply(bad);
+    await page.waitForSelector("#queryWarning");
+    assert.match(await page.innerText("[data-filter=array]"), /119 matches/);
+  }
+  await input.press("Escape");
+  assert.equal(await input.inputValue(), "needle");
+  await input.press("Enter");
+  assert.equal(await page.innerText("mark"), "needle");
+  assert.match(await page.innerText("#statusMain"), /items\[248\].label/);
+  await apply("hidden");
+  assert.match(await page.innerText("#statusMain"), /No matches/);
+  await page.click("[data-filter=array]");
+  await apply("$index === 1 && $item.id === 1");
+  assert.match(await page.innerText("#tree"), /hidden/);
+  await apply("false");
+  assert.equal(await page.locator(".row").count(), 2);
+  await page.click("#clearFilter");
+  assert.equal(await page.locator(".row[data-path]").count(), 102);
+});
+
+test("root primitive filters support cancellation and mobile layout", async t => {
+  const page = await openViewer(t);
+  await page.setViewportSize({ width: 320, height: 640 });
+  const buffer = Buffer.from(JSON.stringify(Array.from({ length: 300000 }, (_, i) => i)));
+  await page.setInputFiles("#fileInput", { name: "numbers.json", mimeType: "application/json", buffer });
+  await page.click("[data-filter=array]");
+  assert.ok(await page.locator("#toolbar").evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.fill("#searchInput", "Math.abs($item) > 10");
+  await page.evaluate(() => {
+    document.getElementById("findButton")!.click();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  });
+  assert.match(await page.innerText("#statusMain"), /Filter stopped/);
+  await page.fill("#searchInput", "$item === 999");
+  await page.click("#findButton");
+  await page.waitForSelector("[data-filter=array].active");
+  assert.equal(await page.locator(".key").first().innerText(), "999");
+});
+
+test("nested predicates and array filters are independent, bounded and null safe", async t => {
+  const page = await openViewer(t);
+  const data = [{ min: 2, orders: [null, { price: 4 }, { price: 1 }] }, {}, null];
+  await page.setInputFiles("#fileInput", { name: "nested.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(data)) });
+  await page.locator("[data-filter=array]").first().click();
+  const apply = async (text: string) => {
+    await page.fill("#searchInput", text);
+    await page.press("#searchInput", "Enter");
+  };
+  await apply("orders.some(o => o.price > min)");
+  await page.getByRole("button", { name: "Expand 0", exact: true }).click();
+  await page.locator("[data-filter=array]").last().click();
+  await apply("price === 4");
+  assert.equal(await page.locator("[data-filter=array].active").count(), 2);
+  assert.equal(await page.locator(".key").last().innerText(), "1");
+  await apply("[1,2,3,4,5].every(a => ".repeat(7) + "true" + ")".repeat(7));
+  assert.match(await page.innerText("#queryWarning"), /work limit/);
+  await apply("price == null");
+  assert.equal(await page.locator(".key").last().innerText(), "0");
+});
+
+test("object filters preserve keys, paths, original positions and object-shaped copies", async t => {
+  const page = await openViewer(t);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { value: {
+      writeText: async (text: string) => { document.body.dataset.copied = text; },
+    } });
+  });
+  const products = Object.fromEntries(Array.from({ length: 250 }, (_, i) =>
+    ["sku-" + i, { price: i, description: i === 248 ? "needle" : "ordinary" }]));
+  const buffer = Buffer.from(JSON.stringify({ catalog: { products }, other: null }));
+  await page.setInputFiles("#fileInput", { name: "catalog.json", mimeType: "application/json", buffer });
+  const apply = async (text: string) => {
+    await page.fill("#searchInput", text);
+    await page.press("#searchInput", "Enter");
+  };
+  await page.locator(".nodeFilter").first().click();
+  await apply('$key === "catalog"');
+  assert.doesNotMatch(await page.innerText("#tree"), /other/);
+  await page.getByRole("button", { name: "Expand catalog", exact: true }).click();
+  await page.locator(".nodeFilter").last().click();
+  await apply("price > 999");
+  await apply("price > 10 && $index % 2 === 0");
+  assert.equal(await page.locator(".nodeFilter.active").count(), 2);
+  await page.keyboard.press("Escape");
+  await apply("needle");
+  await page.waitForSelector("mark");
+  assert.match(await page.innerText("#statusMain"), /catalog.products\["sku-248"\].description/);
+  await page.locator(".nodeFilter.active").last().click();
+  await apply('$key.endsWith("-249")');
+  await page.locator(".copyFiltered").last().click();
+  assert.deepEqual(JSON.parse((await page.getAttribute("body", "data-copied"))!), { "sku-249": products["sku-249"] });
+});
+
+test("invalid drafts warn without scanning and double quotes force literal search", async t => {
+  const page = await openViewer(t);
+  const buffer = Buffer.from(JSON.stringify([{ price: 20, label: "price >" }, { price: 1 }]));
+  await page.setInputFiles("#fileInput", { name: "text.json", mimeType: "application/json", buffer });
+  const input = page.locator("#searchInput");
+  await input.fill("Hello!");
+  await input.press("Enter");
+  assert.equal(await page.isVisible("#queryWarning"), false);
+  await input.fill("price >");
+  await input.press("Enter");
+  await page.waitForSelector("#queryWarning");
+  await page.locator("[data-filter=array]").click();
+  await input.fill("price > 10");
+  await input.press("Enter");
+  await input.fill("price >");
+  await page.waitForSelector("#queryWarning");
+  assert.match(await page.innerText("#queryWarning"), /column/);
+  assert.match(await page.innerText("[data-filter=array]"), /1 match/);
+  await input.fill('"price >"');
+  assert.equal(await page.isVisible("#queryWarning"), false);
+  await input.press("Enter");
+  assert.equal(await page.innerText("mark"), "price >");
+  assert.equal(await page.innerText("#findButton"), "Find");
+  assert.match(await page.innerText("[data-filter=array]"), /1 match/);
+});

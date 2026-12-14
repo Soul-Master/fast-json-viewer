@@ -1,4 +1,5 @@
-import { childCount, children, findMatches, isContainer, MAX_DEPTH, MAX_MATCHES, PAGE_SIZE, pagesForPath } from "./document.mjs";
+import { compile, MAX_INPUT, scan, tokenize } from "./expression.mjs";
+import { type Container, originalCount, filters, childCount, children, findMatches, isContainer, MAX_DEPTH, MAX_MATCHES, PAGE_SIZE, pagesForPath } from "./document.mjs";
 import type { JsonValue, Match, Path } from "./document.mjs";
 import { example } from "./example.mjs";
 
@@ -68,6 +69,139 @@ let loading: AbortController | undefined;
 let searching: AbortController | undefined;
 let searchLimit = "";
 let loadTimings: string[] = [];
+
+const filterPath = document.querySelector<HTMLElement>("#filterPath")!;
+const syntax = document.querySelector<HTMLElement>("#syntax")!;
+const clearFilter = document.querySelector<HTMLButtonElement>("#clearFilter")!;
+const closeFilter = document.querySelector<HTMLButtonElement>("#closeFilter")!;
+let editing: { id: string; items: Container } | undefined;
+let savedQuery = "";
+
+const queryWarning = document.querySelector<HTMLElement>("#queryWarning")!;
+let validationTimer: number | undefined;
+
+// Only a complete JSON string forces Find. A quoted operand can start a predicate.
+function quotedText(query: string): string | undefined {
+  if (!query.startsWith('"') || !query.endsWith('"')) return;
+  try {
+    const value: unknown = JSON.parse(query);
+    if (typeof value === "string") return value;
+  } catch {
+    // Let the expression parser diagnose an incomplete or invalid string.
+  }
+}
+
+function clearWarning() {
+  window.clearTimeout(validationTimer);
+  queryWarning.hidden = true;
+  queryWarning.textContent = "";
+  searchInput.removeAttribute("aria-invalid");
+  searchInput.removeAttribute("aria-describedby");
+}
+
+function warnQuery(message: string) {
+  queryWarning.textContent = message;
+  queryWarning.hidden = false;
+  searchInput.setAttribute("aria-invalid", "true");
+  searchInput.setAttribute("aria-describedby", "queryWarning");
+}
+
+function validateDraft() {
+  const query = searchInput.value.trim();
+  if (!query || quotedText(query) !== undefined) return;
+  // Ordinary words and punctuation are still text searches.
+  if (!editing && !/^(?:[a-zA-Z_$][\w$]*(?:\.[\w$]+)*\s*(?:[<>]=?|[!=]==?|&&|\|\|)|\$(?:item|key|index)\b)/.test(query)) return;
+  try {
+    compile(searchInput.value);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "Check the expression";
+    warnQuery('Invalid expression. ' + detail + '. Use "keyword" for text search.');
+  }
+}
+
+function highlight() {
+  syntax.replaceChildren();
+  if (!editing) return;
+  const source = searchInput.value;
+  if (source.length > MAX_INPUT) syntax.textContent = source;
+  else for (const { text, color } of tokenize(source)) {
+    const span = document.createElement("span");
+    span.style.color = 'var(--' + color + ')';
+    span.textContent = text;
+    syntax.append(span);
+  }
+  syntax.scrollLeft = searchInput.scrollLeft;
+}
+
+function editFilter(id?: string) {
+  resetSearch();
+  if (!editing) savedQuery = searchInput.value;
+  const path: Path = id ? JSON.parse(id) : [];
+  const items = getValueAtPath(path);
+  editing = id && isContainer(items) ? { id, items } : undefined;
+  const active = !!editing;
+  searchInput.closest(".search")!.classList.toggle("filtering", active);
+  findNextButton.hidden = findPreviousButton.hidden = active;
+  clearFilter.hidden = closeFilter.hidden = syntax.hidden = filterPath.hidden = !active;
+  filterPath.textContent = filterPath.title = formatPath(path);
+  searchInput.type = active ? "text" : "search";
+  searchInput.spellcheck = false;
+  searchInput.autocapitalize = "off";
+  searchInput.autocomplete = "off";
+  const objectMode = editing && !Array.isArray(editing.items);
+  searchInput.placeholder = active ? (objectMode ? 'e.g. $key === "name"' : "e.g. price > 10") : "Find key or value";
+  searchInput.setAttribute("aria-label", active ? "Filter " + filterPath.title : "Find key or value");
+  searchInput.value = editing ? filters.get(editing.items)?.source ?? "" : savedQuery;
+  findButton.textContent = active ? "Apply" : "Find";
+  highlight();
+  searchInput.focus();
+  searchInput.select();
+  setStatus(active ? "Filter " + filterPath.title + " · $item = value · $index = original index" + (objectMode ? " · $key = property name" : "") : "Ready");
+}
+
+searchInput.addEventListener("scroll", () => { syntax.scrollLeft = searchInput.scrollLeft; });
+closeFilter.onclick = () => editFilter();
+clearFilter.onclick = () => {
+  if (!editing) return;
+  filters.delete(editing.items);
+  pages.delete(editing.id);
+  notice.hidden = true;
+  editFilter();
+  render();
+};
+
+async function applyFilter(target: NonNullable<typeof editing>, source: string) {
+  const { id, items } = target;
+  const total = originalCount(items);
+  const controller = new AbortController();
+  searching = controller;
+  findButton.textContent = "Stop";
+  const started = performance.now();
+  notice.hidden = true;
+  try {
+    const indices = await scan(items, source, controller.signal, count => {
+      setStatus("Filtering " + count.toLocaleString() + " / " + total.toLocaleString());
+    });
+    if (controller.signal.aborted) return;
+    filters.set(items, { source, indices });
+    pages.delete(id);
+    expanded.add(id);
+    render();
+    setStatus(indices.length.toLocaleString() + " of " + total.toLocaleString() + " · " +
+      (performance.now() - started).toFixed(1) + " ms");
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      warnQuery("Filter failed. " + (error instanceof Error ? error.message : "Invalid expression") +
+        '. Use "keyword" for text search.');
+      setStatus("Filter unchanged");
+    }
+  } finally {
+    if (searching === controller) {
+      searching = undefined;
+      findButton.textContent = "Apply";
+    }
+  }
+}
 
 function setTheme(dark: boolean) {
   document.documentElement.dataset.theme = dark ? "dark" : "light";
@@ -140,15 +274,23 @@ document.addEventListener("keydown", event => {
   if (event.key === "Escape" && searching) {
     event.preventDefault();
     stopSearch();
+    return;
+  }
+  if (event.key === "Escape" && editing) {
+    event.preventDefault();
+    editFilter();
+    return;
   }
   if (root === undefined) return;
   if (mod && event.key.toLowerCase() === "f") {
     event.preventDefault();
+    if (editing) editFilter();
     searchInput.select();
     searchInput.focus();
   }
   if (event.key === "F3" || (mod && event.key.toLowerCase() === "g")) {
     event.preventDefault();
+    if (editing) editFilter();
     findCurrentQuery(event.shiftKey ? -1 : 1);
   }
 });
@@ -261,13 +403,16 @@ findNextButton.addEventListener("click", () => findCurrentQuery());
 findPreviousButton.addEventListener("click", () => findCurrentQuery(-1));
 
 searchInput.addEventListener("keydown", event => {
-  if (event.key === "Enter") {
+  if (event.key === "Enter" && !event.isComposing) {
     event.preventDefault();
     findCurrentQuery(event.shiftKey ? -1 : 1);
   }
 });
 searchInput.addEventListener("input", () => {
   resetSearch();
+  highlight();
+  validationTimer = window.setTimeout(validateDraft, 350);
+  if (editing) findButton.textContent = quotedText(searchInput.value.trim()) === undefined ? "Apply" : "Find";
   setStatus("Ready");
   const mark = tree.querySelector("mark");
   if (mark) mark.replaceWith(mark.textContent ?? "");
@@ -278,6 +423,10 @@ tree.addEventListener("click", event => {
   const button = event.target.closest<HTMLButtonElement>("button[data-path]");
   if (button) {
     const id = button.dataset.path!;
+    if (button.dataset.filter !== undefined) {
+      editFilter(id);
+      return;
+    }
     if (button.dataset.start !== undefined) {
       pages.set(id, Number(button.dataset.start));
       selectedPathIds.clear();
@@ -345,6 +494,8 @@ function showNotice(message: string, error = false) {
 }
 
 function resetDocument() {
+  if (editing) editFilter();
+  savedQuery = "";
   resetSearch();
   searchInput.value = "";
   expanded = new Set([ROOT_PATH_ID]);
@@ -546,12 +697,36 @@ function createRow(row: TreeRow) {
     el.appendChild(meta);
   }
 
+  if (isContainer(row.value) && row.depth < MAX_DEPTH && originalCount(row.value)) {
+    const applied = filters.get(row.value);
+    const filter = document.createElement("button");
+    filter.className = "nodeFilter" + (applied ? " active" : "");
+    filter.dataset.path = row.id;
+    filter.dataset.filter = kind;
+    filter.title = applied?.source ?? "Filter " + kind + " in search box";
+    filter.textContent = applied ? "Filter · " + count.toLocaleString() + (count === 1 ? " match" : " matches") : "Filter";
+    el.append(filter);
+    if (applied) {
+      const items = row.value;
+      const copy = document.createElement("button");
+      copy.className = "copyFiltered";
+      copy.textContent = "Copy filtered";
+      copy.onclick = event => {
+        event.stopPropagation();
+        const matches = Array.isArray(items)
+          ? Array.from(applied.indices, index => items[index])
+          : Object.fromEntries(children(items, 0, Infinity));
+        copyJsonValue(matches, "Copied matching items");
+      };
+      el.append(copy);
+    }
+  }
   return el;
 }
 
 function containerMetaText(value: JsonValue, rootRow: boolean) {
   if (Array.isArray(value)) return `Array(${value.length})`;
-  if (rootRow && value !== null && typeof value === "object") return `Object(${childCount(value)})`;
+  if (rootRow && value !== null && typeof value === "object") return `Object(${originalCount(value)})`;
   return "";
 }
 
@@ -645,11 +820,12 @@ function appendHighlightedText(parent: HTMLElement, text: string, query: string)
 function stopSearch() {
   searching?.abort();
   searching = undefined;
-  findButton.textContent = "Find";
-  setStatus("Search stopped");
+  findButton.textContent = editing ? "Apply" : "Find";
+  setStatus(editing ? "Filter stopped" : "Search stopped");
 }
 
 function resetSearch() {
+  clearWarning();
   if (searching) stopSearch();
   searchMatchPathId = null;
   searchMatchPart = "";
@@ -661,8 +837,20 @@ function resetSearch() {
 }
 
 async function findCurrentQuery(direction = 1) {
-  const query = searchInput.value.trim();
   if (root === undefined || searching) return;
+  clearWarning();
+  const raw = searchInput.value.trim();
+  const literal = quotedText(raw);
+  if (editing && literal === undefined) return applyFilter(editing, searchInput.value);
+  if (editing) {
+    savedQuery = raw;
+    editFilter();
+  }
+  if (literal === undefined) {
+    validateDraft();
+    if (!queryWarning.hidden) return;
+  }
+  const query = literal ?? raw;
   if (!query) {
     searchInput.focus();
     return;
