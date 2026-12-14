@@ -1,0 +1,14 @@
+{
+    "extends": "./tsconfig.json",
+    "compilerOptions": {
+        "lib": ["ES2025", "DOM", "DOM.Iterable"],
+        "types": [],
+        "noEmit": false,
+        "allowImportingTsExtensions": false,
+        "noEmitOnError": true,
+        "rootDir": ".",
+        "outDir": "_site",
+        "newLine": "lf"
+    },
+    "include": ["src/**/*.mts", "benchmarks/**/*.mts"]
+}

@@ -44,7 +44,7 @@ Keep these out of early work unless the user explicitly asks to reprioritize:
 
 - Prefer lazy rendering, lazy traversal, and lazy computation.
 - Avoid eagerly walking or materializing the entire object graph for common interactions.
-- Prefer native browser APIs and plain JavaScript when they are simpler and faster.
+- Prefer native browser APIs and framework-free TypeScript when they are simpler and faster.
 - Keep row rendering simple and allocation-conscious.
 - Use direct DOM APIs when they fit the problem: `document.createElement`, `DocumentFragment`, and `replaceChildren`.
 - Use `performance.now()` around read, parse, render, search, and major interaction paths.
@@ -61,3 +61,9 @@ Keep these out of early work unless the user explicitly asks to reprioritize:
 - Do not add expensive observers, animations, or layout effects to rows.
 - Do not add decorative UI that competes with performance or clarity.
 - Do not hide full-tree costs behind simple-looking controls.
+
+## Repository-wide coding rule
+
+Always use TypeScript (`.ts` or `.mts`) for application code, benchmarks, scripts, and tests. Migrate any JavaScript module you change and update its callers or build steps. Edit the browser entry point in `src/index.mts`. Keep generated JavaScript separate from source files and never commit it.
+
+Keep Node.js scripts in `tools/`. Use Node.js 24.2 or later within 24.x. From the repository root, run `npm ci --ignore-scripts` and `npm run typecheck` to check the Node tools and browser code. Run `npm run build` to generate the static site in `_site/`. Keep asset URLs relative so the viewer works at both the project root and nested preview paths.
