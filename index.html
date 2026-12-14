@@ -157,6 +157,26 @@
     .tools { gap: 2px }
     .search { margin-left: auto; gap: 3px; color: var(--sub) }
     .search input { width: clamp(140px, 19vw, 360px); min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; color: var(--ink) }
+    .query { position: relative; min-width: 0; display: flex }
+    .filtering { flex: 1; min-width: 0 }
+    .filtering > svg { display: none }
+    .filtering .query, .filtering input { flex: 1 }
+    .filtering input, #syntax { font: 13px/20px monospace; font-variant-ligatures: none }
+    .filtering input { color: transparent; caret-color: var(--ink); appearance: none }
+    #syntax { position: absolute; inset: 7px 11px; white-space: pre; overflow: hidden; pointer-events: none }
+    #filterPath { max-width: 14vw; color: var(--accent); font-weight: 600 }
+    .arrayFilter, .copyFiltered { margin-left: 8px; min-height: 21px; padding: 0 6px; color: var(--accent); font-size: 12px }
+    .arrayFilter.active { background: var(--tint) }
+    @media (max-width: 920px) {
+      .filtering { flex: 1 0 100% }
+      .toolbar:has(.filtering) { flex-wrap: wrap }
+      .query { flex: 1 }
+      .filtering button { padding-inline: 6px }
+    }
+    @media (forced-colors: active) {
+      #syntax { display: none }
+      .filtering input { color: CanvasText }
+    }
     #results { font-size: 12px; white-space: nowrap }
     .viewport { flex: 1; overflow: auto; background: var(--surface); position: relative; isolation: isolate }
     .tree { min-width: max-content; padding-bottom: 40vh; font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace }
@@ -363,11 +383,17 @@
       </div>
       <div class="search" role="search">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/></svg>
-        <input id="searchInput" type="search" aria-label="Find key or value" placeholder="Find key or value">
+        <span id="filterPath" class="truncate" hidden></span>
+        <div class="query">
+          <div id="syntax" aria-hidden="true" hidden></div>
+          <input id="searchInput" type="search" aria-label="Find key or value" placeholder="Find key or value">
+        </div>
         <span id="results"></span>
         <button id="findPreviousButton" class="icon" title="Find previous" aria-label="Find previous"><svg viewBox="0 0 24 24"><path d="M12 20V4m-6 6 6-6 6 6"/></svg></button>
         <button id="findNextButton" class="icon" title="Find next" aria-label="Find next"><svg viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></svg></button>
         <button class="outlined" id="findButton">Find</button>
+        <button id="clearFilter" hidden>Clear</button>
+        <button id="closeFilter" title="Back to search (Esc)" aria-label="Back to search" hidden>×</button>
       </div>
     </div>
     <section id="viewport" class="viewport" aria-label="JSON document" tabindex="0" hidden>
@@ -402,6 +428,7 @@
     </div>
     <p class="group">Open a file <kbd>Ctrl / ⌘ O</kbd></p>
     <p class="group">Paste JSON on the start screen <kbd>Ctrl / ⌘ V</kbd></p>
+    <p>Choose Filter on an array, type <code>price &gt; 10</code> or <code>$item &gt; 10</code> in search and press Enter. Use <code>$index</code> for the original index. Missing properties are safe. Esc returns to text search.</p>
     <p class="group">Find a key or value <kbd>Ctrl / ⌘ F</kbd></p>
     <p class="group">Next or previous match <kbd>Enter / Shift Enter</kbd></p>
     <p class="group">Move between rows <kbd>↑ / ↓</kbd></p>

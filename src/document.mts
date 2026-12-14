@@ -22,15 +22,34 @@ export function isContainer(value: JsonValue | undefined): value is Container {
   return value !== null && typeof value === "object";
 }
 
+export const filters = new WeakMap<JsonValue[], { source: string; indices: Uint32Array }>();
+
+// A path stores original indices. Paging uses positions in the sorted matches.
+function position(value: Container, index: number) {
+  const indices = Array.isArray(value) && filters.get(value)?.indices;
+  if (!indices) return index;
+  let low = 0, high = indices.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (indices[mid] < index) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
 export function childCount(value: JsonValue) {
   if (!isContainer(value)) return 0;
-  return Array.isArray(value) ? value.length : objectKeys(value).length;
+  return Array.isArray(value) ? filters.get(value)?.indices.length ?? value.length : objectKeys(value).length;
 }
 
 export function* children(value: Container, start = 0, limit = PAGE_SIZE): Generator<[string | number, JsonValue]> {
   const end = Math.min(start + limit, childCount(value));
+  const indices = Array.isArray(value) ? filters.get(value)?.indices : undefined;
   for (let i = start; i < end; i++) {
-    if (Array.isArray(value)) yield [i, value[i]];
+    if (Array.isArray(value)) {
+      const key = indices?.[i] ?? i;
+      yield [key, value[key]];
+    }
     else {
       const key = objectKeys(value)[i];
       yield [key, value[key]];
@@ -43,7 +62,7 @@ export function pagesForPath(root: JsonValue, path: Path) {
   let value = root;
   for (const [depth, key] of path.entries()) {
     if (!isContainer(value)) break;
-    const index = typeof key === "number" ? key : objectKeys(value).indexOf(key);
+    const index = typeof key === "number" ? position(value, key) : objectKeys(value).indexOf(key);
     pages.set(JSON.stringify(path.slice(0, depth)), index - index % PAGE_SIZE);
     value = Array.isArray(value) ? value[Number(key)] : value[key];
   }
