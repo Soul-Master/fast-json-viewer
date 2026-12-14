@@ -1,6 +1,6 @@
-type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
-type Path = (string | number)[];
-type Match = { path: Path; part: "key" | "value" };
+import { childCount, children, findMatches, isContainer, MAX_DEPTH, MAX_MATCHES, PAGE_SIZE, pagesForPath } from "./document.mjs";
+import type { JsonValue, Match, Path } from "./document.mjs";
+import { example } from "./example.mjs";
 
 interface TreeRow {
   id: string;
@@ -15,10 +15,10 @@ interface TreeRow {
   matchQuery: string;
 }
 
+const MAX_ROWS = 5000;
 const MAX_PREVIEW_ITEMS = 5;
 const MAX_STRING_PREVIEW = 120;
-const MAX_ROWS_PER_LEVEL = 2_000;
-const STICKY_ROW_HEIGHT = 24;
+const STICKY_ROW_HEIGHT = 26;
 const ROOT_PATH_ID = "[]";
 
 let root: JsonValue | undefined;
@@ -31,26 +31,18 @@ let searchMatchPart: Match["part"] | "" = "";
 let searchQuery = "";
 let searchMatches: Match[] = [];
 let searchMatchIndex = -1;
-let fileSize = 0;
 let dragDepth = 0;
-let dropAreaTitle = "Drop JSON file";
-let dropAreaMessage = "Waiting for file.";
 let mainStatusText = "Ready.";
 let stickyRowBounds: { row: HTMLElement; endOffset: number; level: number }[] = [];
 let stickyUpdateFrame = 0;
 
 const viewport = document.querySelector<HTMLElement>("#viewport")!;
 const tree = document.querySelector<HTMLElement>("#tree")!;
-const emptyState = document.querySelector<HTMLElement>("#emptyState")!;
-const emptyStatus = document.querySelector<HTMLElement>("#emptyStatus")!;
 const statusMainEl = document.querySelector<HTMLElement>("#statusMain")!;
 const selectionStatusEl = document.querySelector<HTMLElement>("#selectionStatus")!;
 const memoryStatusEl = document.querySelector<HTMLElement>("#memoryStatus")!;
 const performanceStatusEl = document.querySelector<HTMLElement>("#performanceStatus")!;
-const openMenuList = document.querySelector<HTMLElement>("#openMenuList")!;
 const fileInput = document.querySelector<HTMLInputElement>("#fileInput")!;
-const openButton = document.querySelector<HTMLButtonElement>("#openButton")!;
-const openLocalButton = document.querySelector<HTMLButtonElement>("#openLocalButton")!;
 const rootLevelButton = document.querySelector<HTMLButtonElement>("#rootLevelButton")!;
 const expandSelectedButton = document.querySelector<HTMLButtonElement>("#expandSelectedButton")!;
 const collapseSelectedButton = document.querySelector<HTMLButtonElement>("#collapseSelectedButton")!;
@@ -62,69 +54,116 @@ const searchInput = document.querySelector<HTMLInputElement>("#searchInput")!;
 const findPreviousButton = document.querySelector<HTMLButtonElement>("#findPreviousButton")!;
 const findNextButton = document.querySelector<HTMLButtonElement>("#findNextButton")!;
 const findButton = document.querySelector<HTMLButtonElement>("#findButton")!;
+const welcome = document.querySelector<HTMLElement>("#welcome")!;
+const dragOverlay = document.querySelector<HTMLElement>("#dragOverlay")!;
+const pasteDialog = document.querySelector<HTMLDialogElement>("#pasteDialog")!;
+const pasteText = document.querySelector<HTMLTextAreaElement>("#pasteText")!;
+const pasteError = document.querySelector<HTMLElement>("#pasteError")!;
+const help = document.querySelector<HTMLDialogElement>("#help")!;
+const notice = document.querySelector<HTMLElement>("#notice")!;
+const results = document.querySelector<HTMLElement>("#results")!;
+const theme = document.querySelector<HTMLButtonElement>("#theme")!;
+let pages = new Map<string, number>();
+let loading: AbortController | undefined;
+let searching: AbortController | undefined;
+let searchLimit = "";
+let loadTimings: string[] = [];
 
-openButton.addEventListener("click", event => {
-  event.stopPropagation();
-  toggleOpenMenu();
+function setTheme(dark: boolean) {
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  theme.setAttribute("aria-pressed", String(dark));
+}
+
+const scheme = matchMedia("(prefers-color-scheme: dark)");
+setTheme(scheme.matches);
+try {
+  const preference = localStorage.getItem("fast-json-viewer.theme");
+  if (preference) setTheme(preference === "dark");
+} catch { /* Storage may be blocked. */ }
+
+theme.addEventListener("click", () => {
+  setTheme(document.documentElement.dataset.theme !== "dark");
+  try {
+    localStorage.setItem("fast-json-viewer.theme", document.documentElement.dataset.theme!);
+  } catch { /* Keep the session theme. */ }
 });
 
-openMenuList.addEventListener("click", event => {
-  event.stopPropagation();
+document.querySelector("#shortcuts")!.addEventListener("click", () => help.showModal());
+document.querySelector("#closeHelp")!.addEventListener("click", () => help.close());
+document.querySelector("#dismiss")!.addEventListener("click", () => notice.hidden = true);
+document.querySelectorAll("[data-open]").forEach(button => button.addEventListener("click", () => fileInput.click()));
+document.querySelector("#drop")!.addEventListener("click", event => {
+  if (event.target instanceof Element && !event.target.closest("button")) fileInput.click();
+});
+function openPasteDialog() {
+  loading?.abort();
+  setStatus("Ready");
+  pasteDialog.showModal();
+}
+document.querySelectorAll("[data-paste]").forEach(button => button.addEventListener("click", openPasteDialog));
+document.querySelector("#cancelPaste")!.addEventListener("click", () => pasteDialog.close());
+pasteDialog.addEventListener("close", () => {
+  pasteText.value = "";
+  pasteError.textContent = "";
+  pasteError.hidden = true;
 });
 
-openLocalButton.addEventListener("click", () => {
-  closeOpenMenu();
-  fileInput.click();
+document.addEventListener("paste", event => {
+  if (root !== undefined || pasteDialog.open || help.open) return;
+  const text = event.clipboardData?.getData("text/plain");
+  if (!text) return;
+  event.preventDefault();
+  pasteText.value = text;
+  openPasteDialog();
 });
 
-openMenuList.querySelectorAll<HTMLElement>("[data-sample-url]").forEach(button => {
-  button.addEventListener("click", () => {
-    const url = button.dataset.sampleUrl;
-    const name = button.dataset.sampleName;
-    if (url && name) loadRemoteJson(name, url);
-  });
+document.querySelector("#pasteForm")!.addEventListener("submit", event => {
+  event.preventDefault();
+  loadDocument("Pasted JSON", pasteText.value, "paste");
 });
-
-document.addEventListener("click", closeOpenMenu);
-
-document.addEventListener("keydown", event => {
-  if (event.key === "Escape") closeOpenMenu();
+document.querySelector("#example")!.addEventListener("click", () => {
+  loadDocument("API response", JSON.stringify(example), "example");
+});
+document.querySelectorAll<HTMLElement>("[data-sample-url]").forEach(button => {
+  button.addEventListener("click", () => loadDocument(button.dataset.sampleName!, button.dataset.sampleUrl!, "download"));
 });
 
 viewport.addEventListener("scroll", scheduleStickyRowsUpdate, { passive: true });
-
 document.addEventListener("keydown", event => {
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+  if (pasteDialog.open || help.open) return;
+  const mod = event.ctrlKey || event.metaKey;
+  if (mod && event.key.toLowerCase() === "o") {
     event.preventDefault();
-    searchInput.focus();
-    searchInput.select();
-    return;
+    fileInput.click();
   }
-
-  if (event.key === "F3" || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "g")) {
+  if (event.key === "?" && event.target !== searchInput) help.showModal();
+  if (event.key === "Escape" && searching) {
     event.preventDefault();
-    findCurrentQuery(event.shiftKey ? -1 : 1, false);
+    stopSearch();
+  }
+  if (root === undefined) return;
+  if (mod && event.key.toLowerCase() === "f") {
+    event.preventDefault();
+    searchInput.select();
+    searchInput.focus();
+  }
+  if (event.key === "F3" || (mod && event.key.toLowerCase() === "g")) {
+    event.preventDefault();
+    findCurrentQuery(event.shiftKey ? -1 : 1);
   }
 });
-
-updateMemoryStatus();
-setInterval(updateMemoryStatus, 1000);
 
 fileInput.addEventListener("change", () => {
-  const file = fileInput.files && fileInput.files[0];
-  if (file) loadFile(file);
+  const file = fileInput.files?.[0];
+  if (file) loadDocument(file.name, file, "file");
   fileInput.value = "";
-});
-
-viewport.addEventListener("click", () => {
-  if (root === undefined) fileInput.click();
 });
 
 window.addEventListener("dragenter", event => {
   if (!hasDraggedFiles(event)) return;
   event.preventDefault();
   dragDepth++;
-  showDropArea("Drop JSON file", "Release to load this file.");
+  dragOverlay.hidden = false;
 });
 
 window.addEventListener("dragover", event => {
@@ -135,19 +174,20 @@ window.addEventListener("dragover", event => {
 window.addEventListener("dragleave", event => {
   if (!hasDraggedFiles(event)) return;
   dragDepth = Math.max(0, dragDepth - 1);
-  if (dragDepth === 0) restoreDropAreaAfterDrag();
+  if (dragDepth === 0) dragOverlay.hidden = true;
 });
 
 window.addEventListener("drop", event => {
   if (!hasDraggedFiles(event)) return;
   event.preventDefault();
   dragDepth = 0;
-  restoreDropAreaAfterDrag();
+  dragOverlay.hidden = true;
   const file = event.dataTransfer && event.dataTransfer.files[0];
-  if (file) loadFile(file);
+  if (file) loadDocument(file.name, file, "file");
 });
 
 rootLevelButton.addEventListener("click", () => {
+  pages.clear();
   expanded = new Set([ROOT_PATH_ID]);
   selectedPathIds.clear();
   lastSelectedPathId = null;
@@ -157,7 +197,7 @@ rootLevelButton.addEventListener("click", () => {
 
 expandSelectedButton.addEventListener("click", () => {
   for (const path of targetPaths()) {
-    if (isContainer(getValueAtPath(path))) expanded.add(pathId(path));
+    if (path.length < MAX_DEPTH && isContainer(getValueAtPath(path))) expanded.add(pathId(path));
   }
 
   render();
@@ -174,29 +214,34 @@ collapseSelectedButton.addEventListener("click", () => {
 });
 
 expandOneSelectedButton.addEventListener("click", () => {
+  let remaining = MAX_ROWS;
   for (const path of targetPaths()) {
     const value = getValueAtPath(path);
-    if (!isContainer(value)) continue;
-
-    expanded.add(pathId(path));
-    for (const [key, child] of getChildren(value).slice(0, MAX_ROWS_PER_LEVEL)) {
-      if (isContainer(child)) expanded.add(pathId(path.concat(key)));
+    if (!isContainer(value) || path.length >= MAX_DEPTH) continue;
+    const id = pathId(path);
+    expanded.add(id);
+    for (const [key, child] of children(value, pages.get(id))) {
+      if (isContainer(child) && path.length + 1 < MAX_DEPTH) expanded.add(pathId(path.concat(key)));
+      if (--remaining === 0) break;
     }
+    if (remaining === 0) break;
   }
-
   render();
+  if (!remaining) showNotice("Expansion limit reached. Select fewer branches to expand more.");
 });
 
 collapseChildrenButton.addEventListener("click", () => {
-  for (const path of targetPaths()) {
-    const id = pathId(path);
-    for (const expandedId of Array.from(expanded)) {
-      if (expandedId !== id && isPathIdDescendant(expandedId, path)) {
-        expanded.delete(expandedId);
+  const targets = selectedPathIds.size ? selectedPathIds : new Set([ROOT_PATH_ID]);
+  for (const id of expanded) {
+    const path: Path = JSON.parse(id);
+    while (path.length) {
+      path.pop();
+      if (targets.has(pathId(path))) {
+        expanded.delete(id);
+        break;
       }
     }
   }
-
   render();
 });
 
@@ -211,217 +256,230 @@ copySelectedButton.addEventListener("click", () => {
   copyJsonValue(value, selectedPathIds.size === 0 ? "Copied root JSON node" : `Copied ${values.length.toLocaleString()} selected JSON node${values.length === 1 ? "" : "s"}`);
 });
 
-findButton.addEventListener("click", () => findCurrentQuery(1, true));
-findNextButton.addEventListener("click", () => findCurrentQuery(1, false));
-findPreviousButton.addEventListener("click", () => findCurrentQuery(-1, false));
+findButton.addEventListener("click", () => searching ? stopSearch() : findCurrentQuery());
+findNextButton.addEventListener("click", () => findCurrentQuery());
+findPreviousButton.addEventListener("click", () => findCurrentQuery(-1));
 
 searchInput.addEventListener("keydown", event => {
   if (event.key === "Enter") {
     event.preventDefault();
-    findCurrentQuery(event.shiftKey ? -1 : 1, false);
+    findCurrentQuery(event.shiftKey ? -1 : 1);
   }
+});
+searchInput.addEventListener("input", () => {
+  resetSearch();
+  setStatus("Ready");
+  const mark = tree.querySelector("mark");
+  if (mark) mark.replaceWith(mark.textContent ?? "");
 });
 
 tree.addEventListener("click", event => {
   if (!(event.target instanceof Element)) return;
-  const button = event.target.closest<HTMLElement>("button[data-path]");
+  const button = event.target.closest<HTMLButtonElement>("button[data-path]");
   if (button) {
-    const id = button.dataset.path;
-    if (!id) return;
-    if (id === ROOT_PATH_ID && expanded.has(id)) return;
-
-    if (expanded.has(id)) expanded.delete(id);
+    const id = button.dataset.path!;
+    if (button.dataset.start !== undefined) {
+      pages.set(id, Number(button.dataset.start));
+      selectedPathIds.clear();
+      lastSelectedPathId = null;
+    } else if (expanded.has(id)) expanded.delete(id);
     else expanded.add(id);
 
     render();
+    const parent = tree.querySelector<HTMLElement>(`.row[data-path="${CSS.escape(id)}"]`);
+    if (button.dataset.start !== undefined) {
+      parent?.nextElementSibling?.scrollIntoView({ block: "start" });
+      viewport.focus({ preventScroll: true });
+    } else {
+      parent?.querySelector("button")?.focus({ preventScroll: true });
+    }
     return;
   }
 
   const row = event.target.closest<HTMLElement>(".row[data-path]");
   if (!row?.dataset.path) return;
-
-  const selection = window.getSelection();
-  if (selection && selection.type === "Range" && !selection.isCollapsed) return;
-
-  selectPathId(row.dataset.path, event);
-  setStatus("Ready");
-  render();
+  if (window.getSelection()?.type === "Range") return;
+  viewport.focus({ preventScroll: true });
+  selectRow(row.dataset.path, event);
 });
 
-function toggleOpenMenu() {
-  const nextHidden = !openMenuList.hidden;
-  openMenuList.hidden = nextHidden;
-  openButton.setAttribute("aria-expanded", String(!nextHidden));
-}
-
-function closeOpenMenu() {
-  openMenuList.hidden = true;
-  openButton.setAttribute("aria-expanded", "false");
-}
-
-async function loadFile(file: File) {
-  const start = performance.now();
-  selectedPathIds.clear();
-  lastSelectedPathId = null;
-  searchMatchPathId = null;
-  searchMatchPart = "";
-  searchQuery = "";
-  searchMatches = [];
-  searchMatchIndex = -1;
-  setStatus(`Reading ${file.name}…`);
-  emptyStatus.textContent = `Reading ${file.name}…`;
-
-  fileSize = file.size;
-  document.title = `${file.name} - Large JSON Tree Viewer`;
-
-  try {
-    const text = await file.text();
-    const readAt = performance.now();
-    root = JSON.parse(text);
-    const parsedAt = performance.now();
-
-    expanded = new Set([ROOT_PATH_ID]);
-    selectedPathIds.clear();
-    lastSelectedPathId = null;
-    searchMatchPathId = null;
-    searchMatchPart = "";
-    searchQuery = "";
-    searchMatches = [];
-    searchMatchIndex = -1;
-    render();
-
-    setStatus("Ready");
-    setPerformanceStatus(
-      `Read ${(readAt - start).toFixed(1)} ms`,
-      `Parse ${(parsedAt - readAt).toFixed(1)} ms`
-    );
-  } catch (error) {
-    root = undefined;
-    document.title = "Large JSON Tree Viewer";
-    tree.replaceChildren();
-    tree.hidden = true;
-    viewport.classList.add("empty");
-    setEnabled(false);
-    const message = error instanceof Error ? error.message : String(error);
-    setDropAreaIdle("Drop JSON file", message);
-    setStatus(message);
-  }
-}
-
-async function loadRemoteJson(name: string, url: string) {
-  const start = performance.now();
-  closeOpenMenu();
-  selectedPathIds.clear();
-  lastSelectedPathId = null;
-  searchMatchPathId = null;
-  searchMatchPart = "";
-  searchQuery = "";
-  searchMatches = [];
-  searchMatchIndex = -1;
-  setStatus(`Fetching ${name}...`);
-  emptyStatus.textContent = `Fetching ${name}...`;
-  document.title = `${name} - Large JSON Tree Viewer`;
-
-  try {
-    const response = await fetch(url);
-    const headersAt = performance.now();
-
-    if (!response.ok) {
-      throw new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
+viewport.addEventListener("keydown", event => {
+  if (event.target !== viewport || event.altKey || event.metaKey || event.ctrlKey) return;
+  if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+  event.preventDefault();
+  const current = lastSelectedPathId ? visiblePathIds.indexOf(lastSelectedPathId) : -1;
+  let index = Math.max(0, current);
+  const id = visiblePathIds[index];
+  if (event.key === "ArrowDown") index = Math.min(current + 1, visiblePathIds.length - 1);
+  if (event.key === "ArrowUp") index = Math.max(current - 1, 0);
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    const path: Path = JSON.parse(id);
+    const value = getValueAtPath(path);
+    if (event.key === "ArrowRight" && isContainer(value) && childCount(value) && path.length < MAX_DEPTH) {
+      if (!expanded.has(id)) {
+        expanded.add(id);
+        render();
+      } else if (index + 1 < visiblePathIds.length) index++;
+    } else if (event.key === "ArrowLeft" && path.length) {
+      if (expanded.delete(id)) render();
+      else index = visiblePathIds.indexOf(pathId(path.slice(0, -1)));
     }
+  }
+  const target = visiblePathIds[index];
+  selectRow(target, event);
+  tree.querySelector(`.row[data-path="${CSS.escape(target)}"]`)?.scrollIntoView({ block: "nearest" });
+});
 
-    const text = await response.text();
-    const bodyAt = performance.now();
-    fileSize = new Blob([text]).size;
-    root = JSON.parse(text);
-    const parsedAt = performance.now();
+function selectRow(id: string, event: MouseEvent | KeyboardEvent) {
+  selectPathId(id, event);
+  for (const item of tree.querySelectorAll<HTMLElement>(".row[data-path]")) {
+    item.classList.toggle("selected", selectedPathIds.has(item.dataset.path!));
+  }
+  setStatus("Ready");
+}
 
-    expanded = new Set([ROOT_PATH_ID]);
-    selectedPathIds.clear();
-    lastSelectedPathId = null;
-    searchMatchPathId = null;
-    searchMatchPart = "";
-    searchQuery = "";
-    searchMatches = [];
-    searchMatchIndex = -1;
+function showNotice(message: string, error = false) {
+  document.querySelector("#noticeText")!.textContent = message;
+  notice.classList.toggle("error", error);
+  notice.hidden = false;
+}
+
+function resetDocument() {
+  resetSearch();
+  searchInput.value = "";
+  expanded = new Set([ROOT_PATH_ID]);
+  pages.clear();
+  selectedPathIds.clear();
+  lastSelectedPathId = null;
+  stickyRowBounds = [];
+  visiblePathIds = [];
+  notice.hidden = true;
+  document.querySelector("#noticeText")!.textContent = "";
+  viewport.scrollTo(0, 0);
+}
+
+function showViewer(show: boolean) {
+  welcome.hidden = show;
+  document.querySelector<HTMLElement>("#privacy")!.hidden = show;
+  viewport.hidden = !show;
+  document.querySelector<HTMLElement>("#toolbar")!.hidden = !show;
+  document.querySelector<HTMLElement>("#fileBar")!.hidden = !show;
+  updateMemoryStatus();
+}
+
+document.querySelector("#closeFile")!.addEventListener("click", () => {
+  loading?.abort();
+  root = undefined;
+  resetDocument();
+  tree.replaceChildren();
+  document.title = "Fast JSON Viewer";
+  const label = document.querySelector<HTMLElement>("#fileName")!;
+  label.textContent = label.title = "";
+  document.querySelector("#fileSize")!.textContent = "";
+  showViewer(false);
+  setPerformanceStatus();
+  setStatus("Ready");
+  welcome.querySelector<HTMLElement>("[data-open]")!.focus();
+});
+
+async function loadDocument(name: string, source: File | string, kind: "file" | "download" | "example" | "paste") {
+  loading?.abort();
+  const controller = new AbortController();
+  loading = controller;
+  const start = performance.now();
+  const timings: string[] = [];
+  notice.hidden = true;
+  if (searching) stopSearch();
+  setStatus(kind === "download" ? `Downloading ${name}…` : `Reading ${name}…`);
+  try {
+    let text: string;
+    if (source instanceof File) {
+      text = await source.text();
+      timings.push(`Read ${(performance.now() - start).toFixed(1)} ms`);
+    } else if (kind === "download") {
+      const response = await fetch(source, { signal: controller.signal, credentials: "omit" });
+      const headersAt = performance.now();
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      text = await response.text();
+      timings.push(`Headers ${(headersAt - start).toFixed(1)} ms`, `Body ${(performance.now() - headersAt).toFixed(1)} ms`);
+    } else text = source;
+    if (controller.signal.aborted) return;
+
+    const parseStart = performance.now();
+    const parsed: JsonValue = JSON.parse(text);
+    timings.push(`Parse ${(performance.now() - parseStart).toFixed(1)} ms`);
+    // Commit only after a successful parse. A bad replacement keeps the current tree.
+    resetDocument();
+    root = parsed;
+    loadTimings = timings;
+    if (kind === "example") expanded.add(pathId(["data"]));
+    if (pasteDialog.open) pasteDialog.close();
+    document.title = `${name} – Fast JSON Viewer`;
+    const label = document.querySelector<HTMLElement>("#fileName")!;
+    label.textContent = label.title = name;
+    document.querySelector("#fileSize")!.textContent = formatBytes(source instanceof File ? source.size : new Blob([text]).size);
+    showViewer(true);
     render();
-
     setStatus("Ready");
-    setPerformanceStatus(
-      `Headers ${(headersAt - start).toFixed(1)} ms`,
-      `Body ${(bodyAt - headersAt).toFixed(1)} ms`,
-      `Parse ${(parsedAt - bodyAt).toFixed(1)} ms`
-    );
+    viewport.focus({ preventScroll: true });
   } catch (error) {
-    root = undefined;
-    document.title = "Large JSON Tree Viewer";
-    tree.replaceChildren();
-    tree.hidden = true;
-    viewport.classList.add("empty");
-    setEnabled(false);
-    const message = error instanceof Error ? error.message : String(error);
-    setDropAreaIdle("Drop JSON file", message);
-    setStatus(message);
+    if (controller.signal.aborted) return;
+    const detail = error instanceof Error ? error.message : String(error);
+    const message = error instanceof SyntaxError ? `Invalid JSON in ${name}. ${detail}` : `Could not open ${name}. ${detail}`;
+    if (kind === "paste") {
+      pasteError.textContent = message;
+      pasteError.hidden = false;
+    } else showNotice(message, true);
+    setStatus("Ready");
   }
 }
 
 function render() {
   if (root === undefined) return;
-
   const started = performance.now();
   const fragment = document.createDocumentFragment();
-  let rowCount = 0;
   visiblePathIds = [];
+  let capped = false;
 
-  function visit(value: JsonValue, key: TreeRow["key"], path: Path, depth: number, stickyLevel: number) {
+  function visit(value: JsonValue, key: TreeRow["key"], path: Path) {
+    const depth = path.length;
     const id = pathId(path);
     const isExpanded = expanded.has(id);
-    const sticky = isContainer(value) && isExpanded;
+    const sticky = isContainer(value) && isExpanded && depth < 6;
     visiblePathIds.push(id);
     fragment.appendChild(createRow({
-      id,
-      key,
-      value,
-      depth,
-      sticky,
-      stickyLevel,
-      expanded: isExpanded,
+      id, key, value, depth, sticky, stickyLevel: depth, expanded: isExpanded,
       selected: selectedPathIds.has(id),
       matchPart: id === searchMatchPathId ? searchMatchPart : "",
       matchQuery: id === searchMatchPathId ? searchQuery : "",
     }));
-    rowCount++;
+    if (!isContainer(value) || !isExpanded || depth >= MAX_DEPTH) return;
 
-    if (!isContainer(value) || !isExpanded) return;
-
-    const children = getChildren(value);
-    const visibleChildren = children.slice(0, MAX_ROWS_PER_LEVEL);
-    const childStickyLevel = sticky ? stickyLevel + 1 : stickyLevel;
-
-    for (const [childKey, childValue] of visibleChildren) {
-      visit(childValue, childKey, path.concat(childKey), depth + 1, childStickyLevel);
-    }
-
-    if (children.length > MAX_ROWS_PER_LEVEL) {
-      fragment.appendChild(createLimitRow(children.length, depth + 1));
-      rowCount++;
+    const start = pages.get(id) ?? 0;
+    const total = childCount(value);
+    if (total > PAGE_SIZE) fragment.appendChild(createPager(id, total, start, depth + 1));
+    for (const [childKey, childValue] of children(value, start)) {
+      if (visiblePathIds.length >= MAX_ROWS) {
+        capped = true;
+        break;
+      }
+      visit(childValue, childKey, path.concat(childKey));
     }
   }
 
-  visit(root, null, [], 0, 0);
-
+  visit(root, null, []);
+  // Collapsing a parent must not leave hidden rows in the copy selection.
+  if (selectedPathIds.size) {
+    selectedPathIds = new Set(visiblePathIds.filter(id => selectedPathIds.has(id)));
+    if (lastSelectedPathId && !selectedPathIds.has(lastSelectedPathId)) lastSelectedPathId = null;
+  }
   tree.replaceChildren(fragment);
-  tree.hidden = false;
-  restoreDropAreaAfterDrag();
-  viewport.classList.remove("empty");
-  setEnabled(true);
   refreshStickyRowBounds();
-
-  const renderedAt = performance.now();
-  const duration = renderedAt - started;
-  setPerformanceStatus(`Render ${rowCount.toLocaleString()} rows in ${duration.toFixed(1)} ms`);
+  if (capped) showNotice(`Showing the first ${MAX_ROWS.toLocaleString()} rows. Collapse a branch or search to see more.`);
+  else if (!notice.classList.contains("error")) notice.hidden = true;
+  const duration = performance.now() - started;
+  setPerformanceStatus(...loadTimings, `Render ${visiblePathIds.length.toLocaleString()} rows · ${duration.toFixed(1)} ms`);
   updateStatusMain();
-  return { rowCount, duration };
 }
 
 function createRow(row: TreeRow) {
@@ -436,7 +494,8 @@ function createRow(row: TreeRow) {
     row.sticky ? "sticky" : "",
     row.selected ? "selected" : "",
   ].filter(Boolean).join(" ");
-  el.style.paddingLeft = `${row.depth * 18 + 8}px`;
+  el.style.setProperty("--indent", `${row.depth * 18}px`);
+  el.style.paddingLeft = "calc(var(--indent) + 8px)";
   el.dataset.depth = String(row.depth);
   if (row.sticky) {
     el.dataset.stickyLevel = String(row.stickyLevel);
@@ -450,9 +509,13 @@ function createRow(row: TreeRow) {
   button.type = "button";
   button.dataset.path = row.id;
   // Collapsing the root only hides the entire inspection surface.
-  button.disabled = rootRow || !container || count === 0;
+  button.disabled = row.depth >= MAX_DEPTH || rootRow || !container || count === 0;
   button.title = rootRow ? "Root is always expanded" : container ? (row.expanded ? "Collapse" : "Expand") : "Primitive value";
-  button.textContent = container && count > 0 ? (row.expanded ? "▾" : "▸") : "";
+  if (container && count) button.dataset.opened = String(row.expanded);
+  if (!button.disabled) {
+    button.setAttribute("aria-expanded", String(row.expanded));
+    button.setAttribute("aria-label", button.title + " " + row.key);
+  }
   el.appendChild(button);
 
   if (row.key !== null) {
@@ -470,11 +533,12 @@ function createRow(row: TreeRow) {
   const value = document.createElement("span");
   value.className = `value ${kind}`;
   if (!container || !row.expanded) {
-    appendHighlightedText(value, preview(row.value), row.matchPart === "value" ? row.matchQuery : "");
+    const query = row.matchPart === "value" ? row.matchQuery : "";
+    appendHighlightedText(value, preview(row.value, query), query);
   }
   el.appendChild(value);
 
-  const metaText = containerMetaText(row.value, rootRow);
+  const metaText = row.depth >= MAX_DEPTH && count ? "Depth limit reached" : containerMetaText(row.value, rootRow || row.expanded);
   if (metaText) {
     const meta = document.createElement("span");
     meta.className = "meta";
@@ -487,7 +551,7 @@ function createRow(row: TreeRow) {
 
 function containerMetaText(value: JsonValue, rootRow: boolean) {
   if (Array.isArray(value)) return `Array(${value.length})`;
-  if (rootRow && value !== null && typeof value === "object") return `Object(${Object.keys(value).length})`;
+  if (rootRow && value !== null && typeof value === "object") return `Object(${childCount(value)})`;
   return "";
 }
 
@@ -535,20 +599,24 @@ function updateStickyRows() {
   }
 }
 
-function createLimitRow(totalChildren: number, depth: number) {
+function createPager(id: string, total: number, start: number, depth: number) {
   const el = document.createElement("div");
-  el.className = "row";
-  el.style.paddingLeft = `${depth * 18 + 8}px`;
-
-  const spacer = document.createElement("span");
-  spacer.className = "twisty";
-  el.appendChild(spacer);
-
-  const text = document.createElement("span");
-  text.className = "value string";
-  text.textContent = `Showing ${MAX_ROWS_PER_LEVEL.toLocaleString()} of ${totalChildren.toLocaleString()} child rows at this level.`;
-  el.appendChild(text);
-
+  el.className = "row pager";
+  el.dataset.depth = String(depth);
+  el.style.paddingLeft = `${depth * 18 + 12}px`;
+  function pageButton(text: string, offset: number) {
+    const button = document.createElement("button");
+    button.textContent = text;
+    button.dataset.start = String(offset);
+    button.dataset.path = id;
+    button.disabled = offset < 0 || offset >= total;
+    return button;
+  }
+  el.append(
+    pageButton("Previous", start - PAGE_SIZE),
+    `${(start + 1).toLocaleString()}–${Math.min(total, start + PAGE_SIZE).toLocaleString()} of ${total.toLocaleString()}`,
+    pageButton("Next", start + PAGE_SIZE),
+  );
   return el;
 }
 
@@ -574,26 +642,60 @@ function appendHighlightedText(parent: HTMLElement, text: string, query: string)
   parent.appendChild(document.createTextNode(text.slice(index + query.length)));
 }
 
-function findCurrentQuery(direction = 1, forceRefresh = false) {
-  if (root === undefined) return;
+function stopSearch() {
+  searching?.abort();
+  searching = undefined;
+  findButton.textContent = "Find";
+  setStatus("Search stopped");
+}
 
+function resetSearch() {
+  if (searching) stopSearch();
+  searchMatchPathId = null;
+  searchMatchPart = "";
+  searchMatches = [];
+  searchMatchIndex = -1;
+  searchQuery = "";
+  searchLimit = "";
+  results.textContent = "";
+}
+
+async function findCurrentQuery(direction = 1) {
   const query = searchInput.value.trim();
-  if (!query) return;
-
-  const started = performance.now();
-  if (forceRefresh || query !== searchQuery || searchMatches.length === 0) {
-    searchMatches = findMatches(root, query);
-    searchMatchIndex = direction >= 0 ? -1 : 0;
+  if (root === undefined || searching) return;
+  if (!query) {
+    searchInput.focus();
+    return;
   }
-
-  const searchedAt = performance.now();
-  if (searchMatches.length === 0) {
-    searchMatchPathId = null;
-    searchMatchPart = "";
-    searchQuery = "";
-    render();
-    setStatus(`No match for "${query}".`);
-    setPerformanceStatus(`Search ${(searchedAt - started).toFixed(1)} ms`);
+  const started = performance.now();
+  if (query !== searchQuery) {
+    const controller = new AbortController();
+    searching = controller;
+    findButton.textContent = "Stop";
+    try {
+      const { matches, depthLimited } = await findMatches(root, query, controller.signal, count => {
+        setStatus(`Searching… ${count.toLocaleString()} steps`);
+      });
+      if (controller.signal.aborted) return;
+      searchMatches = matches;
+      searchQuery = query;
+      searchLimit = matches.length === MAX_MATCHES ? "First 1,000 matches" : depthLimited ? `Depth limited to ${MAX_DEPTH}` : "";
+      searchMatchIndex = direction >= 0 ? -1 : 0;
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      throw error;
+    } finally {
+      if (searching === controller) {
+        searching = undefined;
+        findButton.textContent = "Find";
+      }
+    }
+  }
+  const searchMs = (performance.now() - started).toFixed(1);
+  if (!searchMatches.length) {
+    results.textContent = "0 found";
+    setStatus(searchLimit ? `No matches · ${searchLimit}` : "No matches");
+    setPerformanceStatus(`Search ${searchMs} ms`);
     return;
   }
 
@@ -601,77 +703,35 @@ function findCurrentQuery(direction = 1, forceRefresh = false) {
   const match = searchMatches[searchMatchIndex];
   searchMatchPathId = pathId(match.path);
   searchMatchPart = match.part;
-  searchQuery = query;
-  expanded = new Set(ancestorIds(match.path));
-  expanded.add(ROOT_PATH_ID);
-  const renderStats = render();
-  if (!renderStats) return;
-  setStatus(`Found ${searchMatchIndex + 1} of ${searchMatches.length.toLocaleString()} at ${formatPath(match.path)}.`);
-  setPerformanceStatus(
-    `Search ${(searchedAt - started).toFixed(1)} ms`,
-    `Render ${renderStats.rowCount.toLocaleString()} rows ${renderStats.duration.toFixed(1)} ms`
-  );
-
-  requestAnimationFrame(() => {
-    const selector = `[data-path="${CSS.escape(pathId(match.path))}"]`;
-    document.querySelector(selector)?.scrollIntoView({ block: "center" });
-  });
-}
-
-function findMatches(value: JsonValue, query: string) {
-  const needle = query.toLowerCase();
-  const stack: { value: JsonValue; path: Path }[] = [{ value, path: [] }];
-  const matches: Match[] = [];
-  let visited = 0;
-
-  while (stack.length > 0) {
-    visited++;
-    const item = stack.pop()!;
-    const current = item.value;
-    const path = item.path;
-    const key = path[path.length - 1];
-
-    if (key !== undefined && String(key).toLowerCase().includes(needle)) {
-      matches.push({ path, part: "key" });
-    }
-
-    if (!isContainer(current)) {
-      if (String(current).toLowerCase().includes(needle)) matches.push({ path, part: "value" });
-      continue;
-    }
-
-    const children = getChildren(current);
-    for (let i = children.length - 1; i >= 0; i--) {
-      const [childKey, childValue] = children[i];
-      stack.push({ value: childValue, path: path.concat(childKey) });
-    }
-  }
-
-  return matches;
+  pages = pagesForPath(root, match.path);
+  expanded = new Set([ROOT_PATH_ID, ...pages.keys()]);
+  selectedPathIds.clear();
+  lastSelectedPathId = null;
+  render();
+  results.textContent = `${searchMatchIndex + 1}/${searchMatches.length}${searchLimit ? "+" : ""}`;
+  setStatus([searchLimit, formatPath(match.path)].filter(Boolean).join(" · "));
+  performanceStatusEl.prepend(`Search ${searchMs} ms`);
+  const target = tree.querySelector<HTMLElement>(`.row[data-path="${CSS.escape(searchMatchPathId)}"]`)!;
+  (target.querySelector("mark") ?? target).scrollIntoView({ block: "center", inline: "nearest" });
 }
 
 function wrapIndex(index: number, length: number) {
   return ((index % length) + length) % length;
 }
 
-function ancestorIds(path: Path) {
-  const result = [];
-  for (let i = 0; i <= path.length; i++) {
-    result.push(pathId(path.slice(0, i)));
-  }
-  return result;
-}
-
 function formatPath(path: Path) {
   if (path.length === 0) return "root";
-  return path.map(part => typeof part === "number" ? `[${part}]` : `.${part}`).join("").replace(/^\./, "");
+  return path.map(part => {
+    if (typeof part === "number") return `[${part}]`;
+    return /^[a-zA-Z_$][\w$]*$/.test(part) ? `.${part}` : `[${JSON.stringify(part)}]`;
+  }).join("").replace(/^\./, "");
 }
 
 function pathId(path: Path) {
   return JSON.stringify(path);
 }
 
-function selectPathId(id: string, event: MouseEvent) {
+function selectPathId(id: string, event: MouseEvent | KeyboardEvent) {
   if (!id) return;
 
   if (event.shiftKey && lastSelectedPathId !== null) {
@@ -712,17 +772,6 @@ function getValueAtPath(path: Path) {
   return value;
 }
 
-function isPathIdDescendant(id: string, ancestorPath: Path) {
-  const path = JSON.parse(id);
-  if (path.length <= ancestorPath.length) return false;
-
-  for (let i = 0; i < ancestorPath.length; i++) {
-    if (path[i] !== ancestorPath[i]) return false;
-  }
-
-  return true;
-}
-
 async function copyJsonValue(value: unknown, label: string) {
   if (value === undefined) return;
 
@@ -736,7 +785,7 @@ async function copyJsonValue(value: unknown, label: string) {
 
     setStatus(label);
     setPerformanceStatus(
-      `Stringify ${formatBytes(text.length)} ${(stringifiedAt - started).toFixed(1)} ms`,
+      `Stringify ${text.length.toLocaleString()} chars · ${(stringifiedAt - started).toFixed(1)} ms`,
       `Copy ${(copiedAt - stringifiedAt).toFixed(1)} ms`
     );
   } catch (error) {
@@ -768,53 +817,28 @@ async function copyText(text: string) {
   }
 }
 
-function isContainer(value: JsonValue | undefined): value is JsonValue[] | { [key: string]: JsonValue } {
-  return value !== null && typeof value === "object";
-}
-
-function childCount(value: JsonValue) {
-  if (Array.isArray(value)) return value.length;
-  if (value !== null && typeof value === "object") return Object.keys(value).length;
-  return 0;
-}
-
-function getChildren(value: JsonValue): [string | number, JsonValue][] {
-  if (Array.isArray(value)) return value.map((item, index) => [index, item]);
-  if (value !== null && typeof value === "object") return Object.entries(value);
-  return [];
-}
-
-function preview(value: JsonValue, maxItems = MAX_PREVIEW_ITEMS) {
-  if (!isContainer(value)) return primitivePreview(value);
-
-  const children = getChildren(value);
-  const shown = children.slice(0, maxItems).map(([key, child]) => {
-    const childText = isContainer(child)
-      ? Array.isArray(child)
-        ? `Array(${child.length})`
-        : `{…}`
+function preview(value: JsonValue, query: string) {
+  if (!isContainer(value)) return primitivePreview(value, query);
+  const shown = [];
+  for (const [key, child] of children(value, 0, MAX_PREVIEW_ITEMS)) {
+    const text = isContainer(child)
+      ? Array.isArray(child) ? `Array(${child.length})` : "{…}"
       : primitivePreview(child);
-
-    return Array.isArray(value) ? childText : `${String(key)}: ${childText}`;
-  });
-
-  const suffix = children.length > maxItems ? ", …" : "";
+    shown.push(Array.isArray(value) ? text : `${key}: ${text}`);
+  }
+  const suffix = childCount(value) > MAX_PREVIEW_ITEMS ? ", …" : "";
   return Array.isArray(value)
     ? `[${shown.join(", ")}${suffix}]`
     : `{${shown.join(", ")}${suffix}}`;
 }
 
-function primitivePreview(value: JsonValue) {
-  if (value === null) return "null";
-
-  if (typeof value === "string") {
-    const text = value.length > MAX_STRING_PREVIEW
-      ? `${value.slice(0, MAX_STRING_PREVIEW - 1)}…`
-      : value;
-    return JSON.stringify(text);
-  }
-
-  return String(value);
+function primitivePreview(value: JsonValue, query = "") {
+  if (typeof value !== "string") return String(value);
+  if (value.length <= MAX_STRING_PREVIEW) return JSON.stringify(value);
+  const index = query ? value.toLowerCase().indexOf(query.toLowerCase()) : 0;
+  const start = Math.max(0, index - 30);
+  const end = start + Math.max(MAX_STRING_PREVIEW, query.length + 30);
+  return JSON.stringify((start ? "…" : "") + value.slice(start, end) + (end < value.length ? "…" : ""));
 }
 
 function valueKind(value: JsonValue) {
@@ -840,54 +864,20 @@ function hasDraggedFiles(event: DragEvent) {
   return Array.from(event.dataTransfer?.types || []).includes("Files");
 }
 
-function showDropArea(title: string, message: string) {
-  emptyState.querySelector("strong")!.textContent = title;
-  emptyStatus.textContent = message;
-  emptyState.hidden = false;
-}
-
-function setDropAreaIdle(title: string, message: string) {
-  dropAreaTitle = title;
-  dropAreaMessage = message;
-  showDropArea(title, message);
-}
-
-function restoreDropAreaAfterDrag() {
-  if (root !== undefined) {
-    emptyState.hidden = true;
-    return;
-  }
-
-  showDropArea(dropAreaTitle, dropAreaMessage);
-}
-
-function setEnabled(enabled: boolean) {
-  rootLevelButton.disabled = !enabled;
-  expandSelectedButton.disabled = !enabled;
-  collapseSelectedButton.disabled = !enabled;
-  expandOneSelectedButton.disabled = !enabled;
-  collapseChildrenButton.disabled = !enabled;
-  copyAllButton.disabled = !enabled;
-  copySelectedButton.disabled = !enabled;
-  findPreviousButton.disabled = !enabled;
-  findNextButton.disabled = !enabled;
-  findButton.disabled = !enabled;
-}
-
 function setStatus(message: string) {
   mainStatusText = message;
   updateStatusMain();
 }
 
 function updateStatusMain() {
-  statusMainEl.textContent = mainStatusText;
+  statusMainEl.textContent = statusMainEl.title = mainStatusText;
   updateSelectionStatus();
 }
 
 function updateSelectionStatus() {
   const selectionText = selectionStatusText();
   selectionStatusEl.hidden = !selectionText;
-  selectionStatusEl.textContent = selectionText;
+  selectionStatusEl.textContent = selectionStatusEl.title = selectionText;
 }
 
 function selectionStatusText() {
@@ -911,11 +901,7 @@ function setPerformanceStatus(...messages: string[]) {
 
 function updateMemoryStatus() {
   const memory = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory;
-  if (!memory) {
-    memoryStatusEl.textContent = "Memory unavailable";
-    return;
-  }
-
-  memoryStatusEl.textContent =
-    `${formatBytes(memory.usedJSHeapSize)}`;
+  memoryStatusEl.hidden = !memory || root === undefined;
+  if (memory && root !== undefined) memoryStatusEl.textContent = `Heap ${formatBytes(memory.usedJSHeapSize)}`;
 }
+setInterval(updateMemoryStatus, 2000);
