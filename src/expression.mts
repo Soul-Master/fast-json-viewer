@@ -1,3 +1,5 @@
+import { objectKeys, originalCount, type Container } from "./document.mjs";
+
 // Parse a small expression grammar into predicates. No dynamic code generation,
 // ambient globals, prototype lookup, or calls to functions supplied by the data.
 export const MAX_INPUT = 2048;
@@ -7,13 +9,13 @@ export function* tokenize(source: string) {
   for (const match of source.matchAll(tokenPattern)) {
     const text = match[0];
     const color = /^['"]/.test(text) ? "green" : /^(\d|\.\d)/.test(text) ? "number"
-      : /^(true|false|null|undefined|typeof|\$item|\$index)$/.test(text) ? "purple"
+      : /^(true|false|null|undefined|typeof|\$item|\$index|\$key)$/.test(text) ? "purple"
       : /^[\w$]/.test(text) ? "accent" : "ink";
     yield { text, color, position: match.index };
   }
 }
 
-type Scope = { item: unknown; index: number; remaining: number; locals: Map<string, unknown> };
+type Scope = { item: unknown; key: string | number; index: number; remaining: number; locals: Map<string, unknown> };
 type Read = (scope: Scope) => any;
 const precedence = ["??", "||", "&&", "=== !== == !=", "< > <= >=", "+ -", "* / %", "**"]
   .flatMap((group, i) => group.split(" ").map(op => [op, i + 1] as const));
@@ -189,7 +191,7 @@ export function compile(source: string) {
     }
     if (peek() === "(") return builtin(name);
     return scope => scope.locals.has(name) ? scope.locals.get(name)
-      : name === "$item" ? scope.item : name === "$index" ? scope.index : property(scope.item, name);
+      : name === "$item" ? scope.item : name === "$index" ? scope.index : name === "$key" ? scope.key : property(scope.item, name);
   }
   function builtin(name: string): Read {
     const fn = builtins.get(name);
@@ -244,24 +246,29 @@ export function compile(source: string) {
   }
   const predicate = expression();
   if (peek()) fail("Unexpected token " + peek());
-  const scope: Scope = { item: null, index: 0, remaining: 0, locals: new Map() };
-  return (item: unknown, index: number) => {
+  const scope: Scope = { item: null, key: 0, index: 0, remaining: 0, locals: new Map() };
+  return (item: unknown, index: number, key: string | number = index) => {
     scope.item = item;
     scope.index = index;
+    scope.key = key;
     scope.remaining = 20000;
     return !!predicate(scope);
   };
 }
 
-export async function scan(items: unknown[], source: string, signal: AbortSignal, report: (count: number) => void) {
+export async function scan(items: Container, source: string, signal: AbortSignal, report: (count: number) => void) {
   const test = compile(source);
-  let indices = new Uint32Array(Math.min(256, items.length));
+  // Always scan the original children, even when replacing a zero-match filter.
+  const keys = Array.isArray(items) ? undefined : objectKeys(items);
+  const length = originalCount(items);
+  let indices = new Uint32Array(Math.min(256, length));
   let size = 0;
   let deadline = performance.now() + 8;
-  for (let i = 0; i < items.length; i++) {
-    if (test(items[i], i)) {
+  for (let i = 0; i < length; i++) {
+    const value = Array.isArray(items) ? items[i] : items[keys![i]];
+    if (test(value, i, keys?.[i])) {
       if (size === indices.length) {
-        const next = new Uint32Array(Math.min(items.length, size * 2));
+        const next = new Uint32Array(Math.min(length, size * 2));
         next.set(indices);
         indices = next;
       }

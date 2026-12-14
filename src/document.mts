@@ -1,7 +1,7 @@
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export type Path = (string | number)[];
 export type Match = { path: Path; part: "key" | "value" };
-type Container = JsonValue[] | { [key: string]: JsonValue };
+export type Container = JsonValue[] | { [key: string]: JsonValue };
 
 export const PAGE_SIZE = 100;
 export const MAX_DEPTH = 48;
@@ -9,7 +9,7 @@ export const MAX_MATCHES = 1000;
 
 // Parsed documents are immutable. Arrays need no index, even for a million items.
 const keys = new WeakMap<Container, string[]>();
-function objectKeys(value: Container) {
+export function objectKeys(value: Container) {
   let list = keys.get(value);
   if (!list) {
     list = Object.keys(value);
@@ -22,11 +22,11 @@ export function isContainer(value: JsonValue | undefined): value is Container {
   return value !== null && typeof value === "object";
 }
 
-export const filters = new WeakMap<JsonValue[], { source: string; indices: Uint32Array }>();
+export const filters = new WeakMap<Container, { source: string; indices: Uint32Array }>();
 
 // A path stores original indices. Paging uses positions in the sorted matches.
 function position(value: Container, index: number) {
-  const indices = Array.isArray(value) && filters.get(value)?.indices;
+  const indices = filters.get(value)?.indices;
   if (!indices) return index;
   let low = 0, high = indices.length;
   while (low < high) {
@@ -37,21 +37,23 @@ function position(value: Container, index: number) {
   return low;
 }
 
+export function originalCount(value: Container) {
+  return Array.isArray(value) ? value.length : objectKeys(value).length;
+}
+
 export function childCount(value: JsonValue) {
   if (!isContainer(value)) return 0;
-  return Array.isArray(value) ? filters.get(value)?.indices.length ?? value.length : objectKeys(value).length;
+  return filters.get(value)?.indices.length ?? originalCount(value);
 }
 
 export function* children(value: Container, start = 0, limit = PAGE_SIZE): Generator<[string | number, JsonValue]> {
   const end = Math.min(start + limit, childCount(value));
-  const indices = Array.isArray(value) ? filters.get(value)?.indices : undefined;
+  const indices = filters.get(value)?.indices;
   for (let i = start; i < end; i++) {
-    if (Array.isArray(value)) {
-      const key = indices?.[i] ?? i;
-      yield [key, value[key]];
-    }
+    const index = indices?.[i] ?? i;
+    if (Array.isArray(value)) yield [index, value[index]];
     else {
-      const key = objectKeys(value)[i];
+      const key = objectKeys(value)[index];
       yield [key, value[key]];
     }
   }
@@ -62,7 +64,7 @@ export function pagesForPath(root: JsonValue, path: Path) {
   let value = root;
   for (const [depth, key] of path.entries()) {
     if (!isContainer(value)) break;
-    const index = typeof key === "number" ? position(value, key) : objectKeys(value).indexOf(key);
+    const index = position(value, typeof key === "number" ? key : objectKeys(value).indexOf(key));
     pages.set(JSON.stringify(path.slice(0, depth)), index - index % PAGE_SIZE);
     value = Array.isArray(value) ? value[Number(key)] : value[key];
   }

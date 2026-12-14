@@ -164,9 +164,10 @@
     .filtering input, #syntax { font: 13px/20px monospace; font-variant-ligatures: none }
     .filtering input { color: transparent; caret-color: var(--ink); appearance: none }
     #syntax { position: absolute; inset: 7px 11px; white-space: pre; overflow: hidden; pointer-events: none }
+    #searchInput[aria-invalid=true] { border-color: var(--red) }
     #filterPath { max-width: 14vw; color: var(--accent); font-weight: 600 }
-    .arrayFilter, .copyFiltered { margin-left: 8px; min-height: 21px; padding: 0 6px; color: var(--accent); font-size: 12px }
-    .arrayFilter.active { background: var(--tint) }
+    .nodeFilter, .copyFiltered { margin-left: 8px; min-height: 21px; padding: 0 6px; color: var(--accent); font-size: 12px }
+    .nodeFilter.active { background: var(--tint) }
     @media (max-width: 920px) {
       .filtering { flex: 1 0 100% }
       .toolbar:has(.filtering) { flex-wrap: wrap }
@@ -396,6 +397,7 @@
         <button id="closeFilter" title="Back to search (Esc)" aria-label="Back to search" hidden>×</button>
       </div>
     </div>
+    <div id="queryWarning" class="notice error" role="status" hidden></div>
     <section id="viewport" class="viewport" aria-label="JSON document" tabindex="0" hidden>
       <div id="tree" class="tree"></div>
     </section>
@@ -428,7 +430,8 @@
     </div>
     <p class="group">Open a file <kbd>Ctrl / ⌘ O</kbd></p>
     <p class="group">Paste JSON on the start screen <kbd>Ctrl / ⌘ V</kbd></p>
-    <p>Choose Filter on an array, type <code>price &gt; 10</code> or <code>$item &gt; 10</code> in search and press Enter. Use <code>$index</code> for the original index. Missing properties are safe. Esc returns to text search.</p>
+    <p>Use <code>"keyword"</code> to force a text search, including text that looks like an expression.</p>
+    <p>Choose Filter on an array or object, type <code>price &gt; 10</code> or <code>$item &gt; 10</code> in search and press Enter. Use <code>$index</code> for the original index and <code>$key</code> for a property name. Missing properties are safe. Esc returns to text search.</p>
     <p class="group">Find a key or value <kbd>Ctrl / ⌘ F</kbd></p>
     <p class="group">Next or previous match <kbd>Enter / Shift Enter</kbd></p>
     <p class="group">Move between rows <kbd>↑ / ↓</kbd></p>
